@@ -180,7 +180,62 @@ CLIProxyAPI_<版本>_linux_arm64.tar.gz
 - 管理面板：`http://127.0.0.1:8317/management.html`
 - API 根地址：`http://127.0.0.1:8317`
 
-### 4.6 默认管理密码
+### 4.6 用量统计面板
+
+仓库内置了一个轻量统计面板脚本：
+
+```bash
+./scripts/usage_dashboard.py
+```
+
+它会从 CLIProxyAPI 管理端口读取用量事件，写入本地 SQLite，并提供一个只监听本机的 Web 面板。
+
+初始化配置：
+
+```bash
+./scripts/usage_dashboard.py init
+```
+
+启动采集器：
+
+```bash
+./scripts/usage_dashboard.py collect
+```
+
+启动面板：
+
+```bash
+./scripts/usage_dashboard.py serve
+```
+
+默认面板地址：
+
+```bash
+http://127.0.0.1:8320
+```
+
+统计面板支持：
+
+- 顶部按时间范围筛选
+- 顶部按 API Key 筛选
+- 全部 API Key 聚合统计
+- 单个 API Key 的账号/source 分摊
+- API Key 总用量横向对比
+- 最近请求明细
+
+配置文件默认位于：
+
+```bash
+~/.cli-proxy-api/usage-dashboard/config.json
+```
+
+如果管理密钥不写入配置，也可以用环境变量传入：
+
+```bash
+CLIPROXY_MANAGEMENT_KEY='你的管理密钥' ./scripts/usage_dashboard.py collect
+```
+
+### 4.7 默认管理密码
 
 如果你是全新初始化，且没有提供自定义管理密码，脚本默认使用：
 
