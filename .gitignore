@@ -8,6 +8,8 @@ cliproxyapi-dx4600pro-amd64.tar
 .env
 
 # Generated content
+__pycache__/
+*.py[cod]
 bin/*
 logs/*
 conv/*

@@ -381,26 +381,23 @@ def range_bounds(name):
     return start.astimezone(dt.timezone.utc).timestamp(), now.astimezone(dt.timezone.utc).timestamp()
 
 
-def mask_api_key(value):
+def plain_api_key(value):
     if not value:
         return ""
-    text = str(value)
-    if len(text) <= 12:
-        return ""
-    return f"{text[:8]}...{text[-4:]}"
+    return str(value)
 
 
 def api_key_meta(api_key_hash, raw_json):
     label = f"Key {api_key_hash or 'unknown'}"
-    mask = ""
+    api_key = ""
     try:
         payload = json.loads(raw_json or "{}")
-        mask = mask_api_key(payload.get("api_key"))
-        if mask:
-            label = mask
+        api_key = plain_api_key(payload.get("api_key"))
+        if api_key:
+            label = api_key
     except (TypeError, json.JSONDecodeError):
         pass
-    return {"api_key_hash": api_key_hash or "", "api_key_label": label, "api_key_mask": mask}
+    return {"api_key_hash": api_key_hash or "", "api_key_label": label, "api_key": api_key}
 
 
 def api_key_meta_map(conn, start, end):
@@ -640,6 +637,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     .dot { width:8px; height:8px; border-radius:50%; display:inline-block; background:var(--green); }
     .dot.bad { background:var(--red); }
     .muted { color:var(--muted); }
+    .loading-text { color:var(--blue); font-weight:600; }
     canvas { width:100%; height:260px; display:block; }
     .bar { height:9px; background:#332e29; border-radius:999px; overflow:hidden; min-width:90px; }
     .bar > span { display:block; height:100%; background:var(--green); }
@@ -692,7 +690,7 @@ const $ = id => document.getElementById(id);
 function fmt(n){ return nf.format(n || 0); }
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 async function getJSON(url){ const r = await fetch(url); if(!r.ok) throw new Error(await r.text()); return r.json(); }
-function keyLabel(k){ return k.api_key_label || k.api_key_mask || ('Key ' + (k.api_key_hash || 'unknown')); }
+function keyLabel(k){ return k.api_key_label || k.api_key || ('Key ' + (k.api_key_hash || 'unknown')); }
 function updateApiKeySelect(apiKeys, selected){
   const select = $('apiKey');
   const exists = selected === 'all' || apiKeys.some(k => k.api_key_hash === selected);
@@ -700,6 +698,12 @@ function updateApiKeySelect(apiKeys, selected){
   select.innerHTML = '<option value="all">全部 API Key</option>' + apiKeys.map(k => `<option value="${esc(k.api_key_hash)}">${esc(keyLabel(k))}</option>`).join('');
   select.value = nextValue;
   return exists;
+}
+let loadSeq = 0;
+function setLoading(loading){
+  ['range', 'apiKey', 'refresh', 'quota'].forEach(id => { $(id).disabled = loading; });
+  $('updated').className = loading ? 'loading-text' : 'muted';
+  if (loading) $('updated').textContent = '加载中...';
 }
 function drawBars(canvas, rows, labelKey, valueKey, color){
   const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height;
@@ -734,28 +738,41 @@ function quotaBar(v){
   return `<div class="bar"><span class="${cls}" style="width:${Math.max(0, Math.min(100, v))}%"></span></div><span>${v}%</span>`;
 }
 async function load(forceQuota=false){
+  const seq = ++loadSeq;
+  setLoading(true);
   const range = $('range').value;
   const apiKey = $('apiKey').value || 'all';
   const query = 'range=' + encodeURIComponent(range) + '&api_key=' + encodeURIComponent(apiKey);
-  const [summary, quota, reqs] = await Promise.all([
-    getJSON('/api/summary?' + query),
-    getJSON('/api/quota' + (forceQuota ? '?force=1' : '')),
-    getJSON('/api/requests?limit=120&api_key=' + encodeURIComponent(apiKey))
-  ]);
-  if (!updateApiKeySelect(summary.api_keys || [], summary.selected_api_key || 'all')) {
-    return load(forceQuota);
+  try {
+    const [summary, quota, reqs] = await Promise.all([
+      getJSON('/api/summary?' + query),
+      getJSON('/api/quota' + (forceQuota ? '?force=1' : '')),
+      getJSON('/api/requests?limit=120&api_key=' + encodeURIComponent(apiKey))
+    ]);
+    if (seq !== loadSeq) return;
+    if (!updateApiKeySelect(summary.api_keys || [], summary.selected_api_key || 'all')) {
+      setLoading(false);
+      return load(forceQuota);
+    }
+    const s = summary.summary;
+    $('kReq').textContent = fmt(s.requests); $('kFail').textContent = '失败 ' + fmt(s.failed);
+    $('kTok').textContent = fmt(s.total_tokens); $('kIn').textContent = fmt(s.input_tokens);
+    $('kOut').textContent = fmt(s.output_tokens); $('kReason').textContent = fmt(s.reasoning_tokens);
+    $('apiKeys').innerHTML = (summary.api_keys || []).map(k => `<tr><td>${esc(keyLabel(k))}</td><td class="num">${fmt(k.requests)}</td><td class="num">${fmt(k.total_tokens)}</td><td class="num">${fmt(k.input_tokens)}</td><td class="num">${fmt(k.output_tokens)}</td><td class="num">${fmt(k.reasoning_tokens)}</td><td class="num">${fmt(k.cached_tokens)}</td><td class="num">${fmt(k.failed)}</td></tr>`).join('');
+    $('accounts').innerHTML = summary.accounts.map(a => `<tr><td>${esc(a.account)}</td><td class="num">${fmt(a.requests)}</td><td class="num">${fmt(a.total_tokens)}</td><td class="num">${fmt(a.input_tokens)}</td><td class="num">${fmt(a.output_tokens)}</td><td class="num">${fmt(a.reasoning_tokens)}</td><td class="num">${fmt(a.failed)}</td></tr>`).join('');
+    $('quotas').innerHTML = quota.quotas.map(q => `<tr><td>${esc(q.email)}</td><td><span class="status"><span class="dot ${q.allowed ? '' : 'bad'}"></span>${q.allowed ? '可用' : '受限'}</span></td><td>${quotaBar(q.primary_remaining_percent)}</td><td>${quotaBar(q.secondary_remaining_percent)}</td><td><div>${esc(q.primary_reset_at)}</div><div class="muted">${esc(q.secondary_reset_at)}</div></td></tr>`).join('');
+    $('requests').innerHTML = reqs.requests.map(r => `<tr><td>${esc(r.local_time)}</td><td>${esc(keyLabel(r))}</td><td>${esc(r.source || r.auth_index)}</td><td>${esc(r.model)}</td><td class="num">${fmt(r.total_tokens)}</td><td class="num">${fmt(r.input_tokens)}</td><td class="num">${fmt(r.output_tokens)}</td><td class="num">${fmt(r.reasoning_tokens)}</td><td class="num">${fmt(r.latency_ms)}ms</td><td>${r.failed ? '失败' : '成功'}</td></tr>`).join('');
+    drawBars($('hourChart'), summary.hours, 'hour', 'total_tokens', '#d6b66a');
+    drawHorizontal($('modelChart'), summary.models);
+    $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
+  } catch (err) {
+    if (seq === loadSeq) {
+      console.error(err);
+      $('updated').textContent = '加载失败';
+    }
+  } finally {
+    if (seq === loadSeq) setLoading(false);
   }
-  const s = summary.summary;
-  $('kReq').textContent = fmt(s.requests); $('kFail').textContent = '失败 ' + fmt(s.failed);
-  $('kTok').textContent = fmt(s.total_tokens); $('kIn').textContent = fmt(s.input_tokens);
-  $('kOut').textContent = fmt(s.output_tokens); $('kReason').textContent = fmt(s.reasoning_tokens);
-  $('apiKeys').innerHTML = (summary.api_keys || []).map(k => `<tr><td>${esc(keyLabel(k))}</td><td class="num">${fmt(k.requests)}</td><td class="num">${fmt(k.total_tokens)}</td><td class="num">${fmt(k.input_tokens)}</td><td class="num">${fmt(k.output_tokens)}</td><td class="num">${fmt(k.reasoning_tokens)}</td><td class="num">${fmt(k.cached_tokens)}</td><td class="num">${fmt(k.failed)}</td></tr>`).join('');
-  $('accounts').innerHTML = summary.accounts.map(a => `<tr><td>${esc(a.account)}</td><td class="num">${fmt(a.requests)}</td><td class="num">${fmt(a.total_tokens)}</td><td class="num">${fmt(a.input_tokens)}</td><td class="num">${fmt(a.output_tokens)}</td><td class="num">${fmt(a.reasoning_tokens)}</td><td class="num">${fmt(a.failed)}</td></tr>`).join('');
-  $('quotas').innerHTML = quota.quotas.map(q => `<tr><td>${esc(q.email)}</td><td><span class="status"><span class="dot ${q.allowed ? '' : 'bad'}"></span>${q.allowed ? '可用' : '受限'}</span></td><td>${quotaBar(q.primary_remaining_percent)}</td><td>${quotaBar(q.secondary_remaining_percent)}</td><td><div>${esc(q.primary_reset_at)}</div><div class="muted">${esc(q.secondary_reset_at)}</div></td></tr>`).join('');
-  $('requests').innerHTML = reqs.requests.map(r => `<tr><td>${esc(r.local_time)}</td><td>${esc(keyLabel(r))}</td><td>${esc(r.source || r.auth_index)}</td><td>${esc(r.model)}</td><td class="num">${fmt(r.total_tokens)}</td><td class="num">${fmt(r.input_tokens)}</td><td class="num">${fmt(r.output_tokens)}</td><td class="num">${fmt(r.reasoning_tokens)}</td><td class="num">${fmt(r.latency_ms)}ms</td><td>${r.failed ? '失败' : '成功'}</td></tr>`).join('');
-  drawBars($('hourChart'), summary.hours, 'hour', 'total_tokens', '#d6b66a');
-  drawHorizontal($('modelChart'), summary.models);
-  $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
 }
 $('refresh').onclick = () => load(false);
 $('quota').onclick = () => load(true);
